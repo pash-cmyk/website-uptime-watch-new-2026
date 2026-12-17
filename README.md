@@ -314,7 +314,7 @@ public/style.css             Styling on top of Bootstrap
 - `GET /api/sites/:id/pages/:pageId/ack` — same, as a GET-redirect for the email link
 - `GET /api/sites/:id/pages/:pageId/analytics?from=&to=` — that page's own analytics only (not combined with the rest of the site)
 - `POST /api/sites/:id/pages/:pageId/check` — check one page right now
-- `POST /api/check-all` — check every site and page right now, and send the digest email if anything needs reporting (this is what an external scheduler pings)
+- `POST /api/check-all` — check every site and page and send the digest email if anything needs reporting (this is what an external scheduler pings). It answers `202` immediately and runs in the background, so a pinger with a short timeout never sees a failure; add `?wait=1` to wait for the finished results (what the dashboard's "Check all" button does). Only one full run happens at a time — a second request while one is running just joins it
 - `GET /api/settings` / `PUT /api/settings` — read or change the check schedule (`checkIntervalCron`), `requestTimeoutMs`, `slowThresholdMs` (a successful response slower than this is classified Slow instead of Up), and `alertRecipients` (comma-separated digest recipients); a `PUT` applies all of these immediately, no restart needed
 
 All endpoints require HTTP Basic Auth if `DASHBOARD_USER`/`DASHBOARD_PASS` are set.
@@ -378,6 +378,24 @@ the target's latest recorded check, the dashboard and digest both treat it as
 result applies again — so a genuinely still-broken site reappears in the very
 next digest, and "Mark as Fixed" can never be used to permanently silence a
 real, ongoing problem.
+
+### A note on database usage (free-plan limits)
+
+Free Postgres hosts cap **network transfer** (Neon: 5 GB/month) as well as storage.
+Once the cap is hit the database refuses connections, the app can't start, and
+checks stop until the month resets or the plan is upgraded — Render's logs show
+`Failed to connect/migrate Postgres: Your account or project has exceeded the quota`.
+
+To stay well under it, the dashboard never downloads a site's full history just to
+draw a stats card: it fetches only the latest 168 checks (about a week) plus a
+count, so cost doesn't grow as history piles up. The dashboard also refreshes once
+a minute and pauses while its browser tab is in the background. Charts and the
+daily log only read the date range you pick, so choosing "All time" on a very old
+site is the heaviest thing you can do.
+
+Want to keep the database small too? Set `RETENTION_DAYS` (e.g. `180`) in Render's
+environment variables and checks older than that are deleted automatically once a
+day, always keeping each target's newest check. Leave it unset to keep everything.
 
 ### A note on automatic page discovery
 

@@ -5,7 +5,7 @@ const express = require('express');
 const cron = require('node-cron');
 
 const store = require('./lib/store');
-const { checkAllSites, checkOneSite, checkOnePage, checkAllForSite, discoverAndAddPages } = require('./lib/monitor');
+const { checkAllSites, isCheckAllRunning, checkOneSite, checkOnePage, checkAllForSite, discoverAndAddPages } = require('./lib/monitor');
 const { isConfigured: emailConfigured } = require('./lib/mailer');
 
 const app = express();
@@ -44,6 +44,27 @@ function startScheduler(cronExpr) {
   scheduledTask = cron.schedule(cronExpr, () => {
     console.log(`[scheduler] Running scheduled check at ${new Date().toISOString()}`);
     checkAllSites().catch((e) => console.error('[scheduler] check run failed', e));
+  });
+}
+
+// ---- Optional history pruning ----
+// Off unless RETENTION_DAYS is set (e.g. RETENTION_DAYS=180). Once a day it
+// deletes checks older than that, which keeps the database small on a free
+// plan. Nothing is ever deleted if the variable is missing or not a number.
+function startRetentionJob() {
+  const days = Number(process.env.RETENTION_DAYS);
+  if (!process.env.RETENTION_DAYS || !Number.isFinite(days) || days < 7) {
+    if (process.env.RETENTION_DAYS) console.warn(`[retention] Ignoring RETENTION_DAYS="${process.env.RETENTION_DAYS}" (needs a number, 7 or more).`);
+    return;
+  }
+  console.log(`[retention] Checks older than ${days} days will be deleted daily at 03:30.`);
+  cron.schedule('30 3 * * *', async () => {
+    try {
+      const removed = await store.pruneOldChecks(days);
+      console.log(`[retention] Deleted ${removed} check(s) older than ${days} days.`);
+    } catch (e) {
+      console.error('[retention] prune failed', e.message);
+    }
   });
 }
 
@@ -395,7 +416,19 @@ app.post('/api/sites/:id/pages/:pageId/check', async (req, res) => {
 
 // ---- Check everything now (also what an external scheduler pings) ----
 
+// By default this answers right away and does the work in the background:
+// external pingers (cron-job.org etc.) give up after ~30 seconds, and a full
+// run over many sites/pages takes longer than that — repeated "failures" get
+// the ping job auto-disabled, after which nothing wakes a sleeping free-tier
+// instance. The dashboard's own "Check all" button passes ?wait=1 so it still
+// gets the finished results back.
 app.post('/api/check-all', async (req, res) => {
+  const wait = req.query.wait === '1' || req.query.wait === 'true';
+  if (!wait) {
+    const alreadyRunning = isCheckAllRunning();
+    checkAllSites().catch((e) => console.error('[check-all] background run failed', e));
+    return res.status(202).json({ started: !alreadyRunning, alreadyRunning });
+  }
   const results = await checkAllSites();
   res.json({ checked: results.length, sites: await store.listSites() });
 });
@@ -414,6 +447,7 @@ app.post('/api/check-all', async (req, res) => {
   // after a redeploy, before anyone has touched the Settings panel.
   if (settings.alertRecipients) process.env.ALERT_TO_EMAIL = settings.alertRecipients;
   startScheduler(settings.checkIntervalCron);
+  startRetentionJob();
   checkAllSites().catch((e) => console.error('[startup] initial check run failed', e));
 
   app.listen(PORT, () => {

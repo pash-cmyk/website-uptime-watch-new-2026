@@ -294,7 +294,7 @@ document.getElementById('checkAllBtn').addEventListener('click', async () => {
   btn.disabled = true;
   spinner.classList.remove('d-none');
   try {
-    await fetchJSON('/api/check-all', { method: 'POST' });
+    await fetchJSON('/api/check-all?wait=1', { method: 'POST' });
     await Promise.all([loadSites(), loadAnalytics()]);
   } catch (err) {
     alert('Check failed: ' + err.message);
@@ -309,4 +309,14 @@ document.getElementById('checkAllBtn').addEventListener('click', async () => {
 loadStatus();
 loadAnalytics();
 loadSites();
-setInterval(() => { loadSites(); loadAnalytics(); }, 30000);
+// Auto-refresh once a minute, and not at all while the tab is in the
+// background — every refresh queries the database, and the hosted free plan
+// has a monthly cap on data transferred.
+setInterval(() => {
+  if (document.hidden) return;
+  loadSites();
+  loadAnalytics();
+}, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { loadSites(); loadAnalytics(); }
+});
